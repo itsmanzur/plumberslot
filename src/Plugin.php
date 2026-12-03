@@ -16,6 +16,7 @@ use PlumberSlot\Database\Migrator;
 use PlumberSlot\Frontend\AssetManager;
 use PlumberSlot\Frontend\BlockRegistrar;
 use PlumberSlot\Frontend\DashboardRoutes;
+use PlumberSlot\Frontend\IcalRoute;
 use PlumberSlot\Frontend\Shortcode;
 use PlumberSlot\Frontend\TechnicianAdminGate;
 use PlumberSlot\Domain\MeetingService;
@@ -80,6 +81,7 @@ final class Plugin {
 		$this->container->get( JoinRoute::class )->register();
 		$this->container->get( TrackRoute::class )->register();
 		$this->container->get( ReceiptRoute::class )->register();
+		$this->container->get( IcalRoute::class )->register();
 		$this->container->get( TwilioProvider::class )->register();
 		$this->container->get( WebhookController::class )->register();
 		$this->container->get( AssetManager::class )->register();

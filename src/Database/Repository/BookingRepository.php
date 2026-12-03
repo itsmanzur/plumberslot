@@ -445,6 +445,146 @@ final class BookingRepository extends AbstractRepository implements BookingOccup
 		return $counts;
 	}
 
+	public function mark_balance_paid( int $booking_id ): void {
+		$this->db->update(
+			$this->table(),
+			array(
+				'balance_minor' => 0,
+				'updated_at'    => $this->now(),
+			),
+			array( 'id' => $booking_id ),
+			array( '%d', '%s' ),
+			array( '%d' )
+		);
+	}
+
+	public function reassign_technician( int $booking_id, int $new_technician_id ): bool {
+		return (bool) $this->db->update(
+			$this->table(),
+			array(
+				'technician_id' => $new_technician_id,
+				'updated_at'    => $this->now(),
+			),
+			array( 'id' => $booking_id ),
+			array( '%d', '%s' ),
+			array( '%d' )
+		);
+	}
+
+	/**
+	 * Revenue and booking breakdown for admin/technician analytics.
+	 *
+	 * @return array{
+	 *   summary: array{total_bookings:int,confirmed:int,completed:int,cancelled:int,no_show:int,total_revenue_minor:int,collected_minor:int,pending_balance_minor:int},
+	 *   by_month: list<array{month:string,bookings:int,revenue_minor:int}>,
+	 *   top_services: list<array{service_id:int,name:string,bookings:int,revenue_minor:int}>,
+	 *   by_technician: list<array{technician_id:int,name:string,bookings:int,completed:int,revenue_minor:int}>
+	 * }
+	 */
+	public function analytics_summary( int $technician_id = 0, int $months = 6 ): array {
+		$table    = $this->table();
+		$services = Schema::table( Schema::SERVICES );
+		$techs    = Schema::table( Schema::TECHNICIANS );
+		$where    = $technician_id > 0 ? $this->db->prepare( 'WHERE technician_id = %d', $technician_id ) : '';
+		$since    = gmdate( 'Y-m-01 00:00:00', strtotime( '-' . max( 1, $months - 1 ) . ' months' ) );
+
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQL.NotPrepared -- internal tables and prepared filter.
+		$summary_row = $this->db->get_row(
+			"SELECT
+				COUNT(*) AS total_bookings,
+				SUM( CASE WHEN status = 'confirmed' THEN 1 ELSE 0 END ) AS confirmed_count,
+				SUM( CASE WHEN status = 'completed' THEN 1 ELSE 0 END ) AS completed_count,
+				SUM( CASE WHEN status = 'cancelled' THEN 1 ELSE 0 END ) AS cancelled_count,
+				SUM( CASE WHEN status = 'no_show' THEN 1 ELSE 0 END ) AS no_show_count,
+				SUM( CASE WHEN status IN ( 'confirmed', 'completed' ) THEN price_minor ELSE 0 END ) AS total_revenue_minor,
+				SUM( CASE WHEN status IN ( 'confirmed', 'completed' ) THEN ( price_minor - balance_minor ) ELSE 0 END ) AS collected_minor,
+				SUM( CASE WHEN status IN ( 'confirmed', 'completed' ) THEN balance_minor ELSE 0 END ) AS pending_balance_minor
+			 FROM {$table} {$where}"
+		);
+
+		$month_where = $technician_id > 0
+			? $this->db->prepare( 'WHERE technician_id = %d AND start_utc >= %s', $technician_id, $since )
+			: $this->db->prepare( 'WHERE start_utc >= %s', $since );
+
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQL.NotPrepared -- prepared above.
+		$month_rows = (array) $this->db->get_results(
+			"SELECT DATE_FORMAT( start_utc, '%Y-%m' ) AS month_key,
+				COUNT(*) AS bookings_count,
+				SUM( CASE WHEN status IN ( 'confirmed', 'completed' ) THEN price_minor ELSE 0 END ) AS revenue_minor
+			 FROM {$table} {$month_where}
+			 GROUP BY month_key
+			 ORDER BY month_key ASC"
+		);
+
+		$svc_where = $technician_id > 0 ? $this->db->prepare( 'WHERE b.technician_id = %d', $technician_id ) : '';
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQL.NotPrepared -- internal tables.
+		$service_rows = (array) $this->db->get_results(
+			"SELECT COALESCE( b.service_id, 0 ) AS service_id,
+				COALESCE( s.name, 'Custom / General' ) AS service_name,
+				COUNT(*) AS bookings_count,
+				SUM( CASE WHEN b.status IN ( 'confirmed', 'completed' ) THEN b.price_minor ELSE 0 END ) AS revenue_minor
+			 FROM {$table} b
+			 LEFT JOIN {$services} s ON s.id = b.service_id
+			 {$svc_where}
+			 GROUP BY b.service_id, s.name
+			 ORDER BY revenue_minor DESC, bookings_count DESC
+			 LIMIT 5"
+		);
+
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQL.NotPrepared -- internal tables.
+		$tech_rows = $technician_id > 0 ? array() : (array) $this->db->get_results(
+			"SELECT b.technician_id,
+				COALESCE( t.display_name, CONCAT( '#', b.technician_id ) ) AS tech_name,
+				COUNT(*) AS bookings_count,
+				SUM( CASE WHEN b.status = 'completed' THEN 1 ELSE 0 END ) AS completed_count,
+				SUM( CASE WHEN b.status IN ( 'confirmed', 'completed' ) THEN b.price_minor ELSE 0 END ) AS revenue_minor
+			 FROM {$table} b
+			 LEFT JOIN {$techs} t ON t.id = b.technician_id
+			 GROUP BY b.technician_id, t.display_name
+			 ORDER BY revenue_minor DESC"
+		);
+
+		return array(
+			'summary'       => array(
+				'total_bookings'        => (int) ( $summary_row->total_bookings ?? 0 ),
+				'confirmed'             => (int) ( $summary_row->confirmed_count ?? 0 ),
+				'completed'             => (int) ( $summary_row->completed_count ?? 0 ),
+				'cancelled'             => (int) ( $summary_row->cancelled_count ?? 0 ),
+				'no_show'               => (int) ( $summary_row->no_show_count ?? 0 ),
+				'total_revenue_minor'   => (int) ( $summary_row->total_revenue_minor ?? 0 ),
+				'collected_minor'       => (int) ( $summary_row->collected_minor ?? 0 ),
+				'pending_balance_minor' => (int) ( $summary_row->pending_balance_minor ?? 0 ),
+			),
+			'by_month'      => array_map(
+				static fn ( object $r ): array => array(
+					'month'         => (string) $r->month_key,
+					'bookings'      => (int) $r->bookings_count,
+					'revenue_minor' => (int) $r->revenue_minor,
+				),
+				$month_rows
+			),
+			'top_services'  => array_map(
+				static fn ( object $r ): array => array(
+					'service_id'    => (int) $r->service_id,
+					'name'          => (string) $r->service_name,
+					'bookings'      => (int) $r->bookings_count,
+					'revenue_minor' => (int) $r->revenue_minor,
+				),
+				$service_rows
+			),
+			'by_technician' => array_map(
+				static fn ( object $r ): array => array(
+					'technician_id' => (int) $r->technician_id,
+					'name'          => (string) $r->tech_name,
+					'bookings'      => (int) $r->bookings_count,
+					'completed'     => (int) $r->completed_count,
+					'revenue_minor' => (int) $r->revenue_minor,
+				),
+				$tech_rows
+			),
+		);
+	}
+
 	private function technician_lock_name( int $technician_id ): string {
 		return 'plumberslot:' . md5( $this->db->prefix . '|' . $technician_id );
 	}

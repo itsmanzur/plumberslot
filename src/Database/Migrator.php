@@ -34,6 +34,7 @@ final class Migrator {
 		11 => 'step_11_recurrence_cadence',
 		12 => 'step_12_deposit_payments',
 		13 => 'step_13_job_status_tracking',
+		14 => 'step_14_quotes_dispatch_ical',
 	);
 
 	public function maybe_upgrade(): void {
@@ -183,6 +184,14 @@ final class Migrator {
 	 * stays 'confirmed'. Every existing booking defaults to 'scheduled'.
 	 */
 	private function step_13_job_status_tracking(): void {
+		Schema::create_all();
+	}
+
+	/**
+	 * Adds QUOTES table, quote_id/payment_kind on PAYMENTS, and dispatch/iCal
+	 * columns on TECHNICIANS.
+	 */
+	private function step_14_quotes_dispatch_ical(): void {
 		Schema::create_all();
 	}
 }

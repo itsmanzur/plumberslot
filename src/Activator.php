@@ -49,6 +49,14 @@ final class Activator {
 		update_option( 'plumberslot_db_version', DB_VERSION, false );
 		set_transient( 'plumberslot_show_onboarding', 1, DAY_IN_SECONDS );
 
+		// Register custom rewrite rules before flushing so a fresh activation works immediately.
+		add_rewrite_rule( '^technician-dashboard/?$', 'index.php?plumberslot_dash=technician', 'top' );
+		add_rewrite_rule( '^customer-dashboard/?$', 'index.php?plumberslot_dash=customer', 'top' );
+		add_rewrite_rule( '^plumberslot/join/?$', 'index.php?plumberslot_join=1', 'top' );
+		add_rewrite_rule( '^plumberslot/track/?$', 'index.php?plumberslot_track=1', 'top' );
+		add_rewrite_rule( '^plumberslot/receipt/?$', 'index.php?plumberslot_receipt=1', 'top' );
+		add_rewrite_rule( '^plumberslot/ical/?$', 'index.php?plumberslot_ical=1', 'top' );
+
 		flush_rewrite_rules();
 	}
 }

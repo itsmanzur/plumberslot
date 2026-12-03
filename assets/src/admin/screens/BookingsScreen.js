@@ -14,7 +14,7 @@ import {
 } from '../../shared';
 import { buildDayStrip, dayKeyInZone, detectTimezone } from '../../widget/lib';
 import { api, del, get, post } from '../api/client';
-import { getConfig } from '../api/config';
+import { can, getConfig } from '../api/config';
 import { PageHeader, ScreenState } from '../components/PageHeader';
 
 const TABS = [
@@ -33,6 +33,12 @@ export function BookingsScreen() {
 	const [ rows, setRows ] = useState( [] );
 	const [ total, setTotal ] = useState( 0 );
 	const [ detail, setDetail ] = useState( null );
+	const [ quotes, setQuotes ] = useState( [] );
+	const [ quoteTitle, setQuoteTitle ] = useState( '' );
+	const [ quoteAmount, setQuoteAmount ] = useState( '' );
+	const [ technicians, setTechnicians ] = useState( [] );
+	const [ assignTechId, setAssignTechId ] = useState( '' );
+	const manageAll = can( 'manageAll' );
 	const [ reschedule, setReschedule ] = useState( null );
 	const [ rescheduleSlot, setRescheduleSlot ] = useState( '' );
 	const [ slotStatus, setSlotStatus ] = useState( 'idle' );
@@ -83,6 +89,26 @@ export function BookingsScreen() {
 		load();
 		// eslint-disable-next-line react-hooks/exhaustive-deps
 	}, [ tab, page ] );
+
+	useEffect( () => {
+		if ( ! manageAll ) {
+			return;
+		}
+		get( 'technicians' )
+			.then( ( d ) => setTechnicians( d.technicians || [] ) )
+			.catch( () => {} );
+	}, [ manageAll ] );
+
+	useEffect( () => {
+		if ( ! detail?.id ) {
+			setQuotes( [] );
+			return;
+		}
+		setAssignTechId( String( detail.technician_id || '' ) );
+		get( `bookings/${ detail.id }/quotes` )
+			.then( ( d ) => setQuotes( d.quotes || [] ) )
+			.catch( () => setQuotes( [] ) );
+	}, [ detail ] );
 
 	const onSearch = ( event ) => {
 		event.preventDefault();
@@ -609,10 +635,223 @@ export function BookingsScreen() {
 								)
 							: null,
 						h( 'p', null, `Payment: ${ detail.payment }` ),
+						detail.balance_minor > 0
+							? h(
+									'p',
+									null,
+									`Remaining balance: ${ ( Number( detail.balance_minor ) / 100 ).toFixed( 2 ) } ${ detail.currency || '' }`
+								)
+							: null,
 						h( 'p', null, `Status: ${ detail.status }` ),
+						manageAll && technicians.length > 0
+							? h(
+									'div',
+									{
+										class: 'ts-ds__row',
+										style: {
+											marginTop: '8px',
+											marginBottom: '8px',
+										},
+									},
+									h(
+										'select',
+										{
+											value: assignTechId,
+											onChange: ( e ) =>
+												setAssignTechId(
+													e.target.value
+												),
+										},
+										technicians
+											.filter(
+												( t ) => t.status === 'active'
+											)
+											.map( ( t ) =>
+												h(
+													'option',
+													{
+														key: t.id,
+														value: String( t.id ),
+													},
+													t.display_name
+												)
+											)
+									),
+									h(
+										Button,
+										{
+											size: 'sm',
+											variant: 'secondary',
+											onClick: async () => {
+												try {
+													await post(
+														`bookings/${ detail.id }/assign`,
+														{
+															technician_id:
+																Number(
+																	assignTechId
+																),
+														}
+													);
+													announce(
+														'Technician reassigned.'
+													);
+													setDetail( null );
+													load();
+												} catch ( err ) {
+													announce(
+														err.message ||
+															'Reassign failed.'
+													);
+												}
+											},
+										},
+										'Reassign'
+									)
+								)
+							: null,
+						h(
+							'div',
+							{
+								class: 'ts-admin-stack',
+								style: {
+									marginTop: '12px',
+									marginBottom: '12px',
+								},
+							},
+							h( 'strong', null, 'On-Site Quotes' ),
+							quotes.map( ( q ) =>
+								h(
+									'div',
+									{
+										key: q.id,
+										class: 'ts-ds__row',
+									},
+									h(
+										'span',
+										null,
+										`${ q.title } — ${ ( q.total_minor / 100 ).toFixed( 2 ) } ${ q.currency } (${ q.status })`
+									)
+								)
+							),
+							h(
+								'div',
+								{ class: 'ts-ds__row' },
+								h( 'input', {
+									type: 'text',
+									placeholder:
+										'Quote title (e.g. Pipe replacement)',
+									value: quoteTitle,
+									onInput: ( e ) =>
+										setQuoteTitle( e.target.value ),
+								} ),
+								h( 'input', {
+									type: 'number',
+									placeholder: 'Amount',
+									value: quoteAmount,
+									onInput: ( e ) =>
+										setQuoteAmount( e.target.value ),
+									style: { width: '90px' },
+								} ),
+								h(
+									Button,
+									{
+										size: 'sm',
+										variant: 'secondary',
+										onClick: async () => {
+											const minor = Math.round(
+												( Number( quoteAmount ) || 0 ) *
+													100
+											);
+											if (
+												! quoteTitle.trim() ||
+												minor <= 0
+											) {
+												return;
+											}
+											try {
+												const created = await post(
+													`bookings/${ detail.id }/quotes`,
+													{
+														title: quoteTitle.trim(),
+														items: [
+															{
+																description:
+																	quoteTitle.trim(),
+																qty: 1,
+																unit_price_minor:
+																	minor,
+															},
+														],
+													}
+												);
+												setQuotes( [
+													created,
+													...quotes,
+												] );
+												setQuoteTitle( '' );
+												setQuoteAmount( '' );
+												announce( 'Quote sent.' );
+											} catch ( err ) {
+												announce(
+													err.message ||
+														'Could not send quote.'
+												);
+											}
+										},
+									},
+									'Send Quote'
+								)
+							)
+						),
 						h(
 							'div',
 							{ class: 'ts-ds__row' },
+							detail.balance_minor > 0 &&
+								( detail.status === 'confirmed' ||
+									detail.status === 'completed' )
+								? h(
+										Button,
+										{
+											onClick: async () => {
+												try {
+													const gw =
+														await get(
+															'payments/gateways'
+														);
+													const first =
+														gw?.gateways?.[ 0 ]?.id;
+													if ( ! first ) {
+														announce(
+															'No payment gateway configured.'
+														);
+														return;
+													}
+													const res = await post(
+														'payments/balance',
+														{
+															booking_id:
+																detail.id,
+															gateway: first,
+														}
+													);
+													if ( res?.url ) {
+														copyText( res.url );
+														announce(
+															'Balance payment link copied.'
+														);
+													}
+												} catch ( err ) {
+													announce(
+														err.message ||
+															'Could not create balance link.'
+													);
+												}
+											},
+										},
+										'Copy Balance Link'
+									)
+								: null,
 							detail.meeting_ready && detail.join_url
 								? h(
 										Button,

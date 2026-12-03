@@ -12,6 +12,7 @@ namespace PlumberSlot\Domain;
 use PlumberSlot\Database\Repository\BookingRepository;
 use PlumberSlot\Database\Repository\CreditRepository;
 use PlumberSlot\Database\Repository\PaymentRepository;
+use PlumberSlot\Database\Repository\QuoteRepository;
 use PlumberSlot\Database\TransactionManager;
 use PlumberSlot\Payments\BkashGateway;
 use PlumberSlot\Payments\GatewayRegistry;
@@ -31,7 +32,8 @@ final class PaymentService {
 		private readonly BookingService $booking_service,
 		private readonly CreditService $credits,
 		private readonly CreditRepository $credit_repo,
-		private readonly TransactionManager $transactions
+		private readonly TransactionManager $transactions,
+		private readonly QuoteRepository $quotes = new QuoteRepository()
 	) {}
 
 	/**
@@ -126,6 +128,165 @@ final class PaymentService {
 		);
 
 		do_action( 'plumberslot_payment_started', $payment_id, $booking_id );
+
+		return array(
+			'url'          => (string) $result['url'],
+			'payment_id'   => $payment_id,
+			'gateway'      => $gateway->id(),
+			'amount_minor' => $amount,
+			'currency'     => $currency,
+		);
+	}
+
+	/**
+	 * Start checkout for the remaining balance on a deposit-paid booking.
+	 *
+	 * @return array{url:string, payment_id:int, gateway:string, amount_minor:int, currency:string}|WP_Error
+	 */
+	public function start_balance( int $booking_id, string $gateway_id, string $success_url, string $cancel_url ): array|WP_Error {
+		$booking = $this->bookings->find( $booking_id );
+		if ( ! $booking ) {
+			return new WP_Error( 'plumberslot_not_found', __( 'Booking not found.', 'plumberslot' ), array( 'status' => 404 ) );
+		}
+
+		if ( ! in_array( (string) $booking->status, array( 'confirmed', 'completed' ), true ) ) {
+			return new WP_Error(
+				'plumberslot_not_payable',
+				__( 'Balance can only be collected on a confirmed or completed job.', 'plumberslot' ),
+				array( 'status' => 409 )
+			);
+		}
+
+		$amount   = (int) ( $booking->balance_minor ?? 0 );
+		$currency = (string) $booking->currency;
+
+		if ( $amount <= 0 ) {
+			return new WP_Error(
+				'plumberslot_zero_amount',
+				__( 'No remaining balance is due on this booking.', 'plumberslot' ),
+				array( 'status' => 422 )
+			);
+		}
+
+		$gateway = $this->gateways->get( $gateway_id );
+		if ( ! $gateway || ! $gateway->is_configured() ) {
+			return new WP_Error(
+				'plumberslot_gateway_unavailable',
+				__( 'That payment method is not available.', 'plumberslot' ),
+				array( 'status' => 422 )
+			);
+		}
+
+		$payment_id = $this->payments->create(
+			array(
+				'booking_id'   => $booking_id,
+				'payment_kind' => 'balance',
+				'gateway'      => $gateway->id(),
+				'amount_minor' => $amount,
+				'currency'     => $currency,
+				'status'       => 'pending',
+			)
+		);
+
+		$result = $gateway->start( $booking_id, $amount, $currency, $success_url, $cancel_url );
+
+		if ( is_wp_error( $result ) ) {
+			$this->payments->update_status( $payment_id, 'failed' );
+			return $result;
+		}
+
+		$this->payments->set_reference( $payment_id, (string) $result['reference'] );
+
+		AuditLog::record(
+			'payment.balance_started',
+			'booking',
+			$booking_id,
+			array(
+				'payment' => $payment_id,
+				'gateway' => $gateway->id(),
+				'amount'  => $amount,
+			)
+		);
+
+		return array(
+			'url'          => (string) $result['url'],
+			'payment_id'   => $payment_id,
+			'gateway'      => $gateway->id(),
+			'amount_minor' => $amount,
+			'currency'     => $currency,
+		);
+	}
+
+	/**
+	 * Start checkout for an approved on-site quote.
+	 *
+	 * @return array{url:string, payment_id:int, gateway:string, amount_minor:int, currency:string}|WP_Error
+	 */
+	public function start_quote( int $quote_id, string $gateway_id, string $success_url, string $cancel_url ): array|WP_Error {
+		$quote = $this->quotes->find( $quote_id );
+		if ( ! $quote ) {
+			return new WP_Error( 'plumberslot_not_found', __( 'Quote not found.', 'plumberslot' ), array( 'status' => 404 ) );
+		}
+
+		if ( 'approved' !== (string) $quote->status ) {
+			return new WP_Error(
+				'plumberslot_not_payable',
+				__( 'Quote must be approved before payment.', 'plumberslot' ),
+				array( 'status' => 409 )
+			);
+		}
+
+		$amount   = (int) $quote->total_minor;
+		$currency = (string) $quote->currency;
+
+		if ( $amount <= 0 ) {
+			return new WP_Error(
+				'plumberslot_zero_amount',
+				__( 'This quote has no payable amount.', 'plumberslot' ),
+				array( 'status' => 422 )
+			);
+		}
+
+		$gateway = $this->gateways->get( $gateway_id );
+		if ( ! $gateway || ! $gateway->is_configured() ) {
+			return new WP_Error(
+				'plumberslot_gateway_unavailable',
+				__( 'That payment method is not available.', 'plumberslot' ),
+				array( 'status' => 422 )
+			);
+		}
+
+		$payment_id = $this->payments->create(
+			array(
+				'booking_id'   => (int) $quote->booking_id,
+				'quote_id'     => $quote_id,
+				'payment_kind' => 'quote',
+				'gateway'      => $gateway->id(),
+				'amount_minor' => $amount,
+				'currency'     => $currency,
+				'status'       => 'pending',
+			)
+		);
+
+		$result = $gateway->start( $quote_id, $amount, $currency, $success_url, $cancel_url );
+
+		if ( is_wp_error( $result ) ) {
+			$this->payments->update_status( $payment_id, 'failed' );
+			return $result;
+		}
+
+		$this->payments->set_reference( $payment_id, (string) $result['reference'] );
+
+		AuditLog::record(
+			'payment.quote_started',
+			'quote',
+			$quote_id,
+			array(
+				'payment' => $payment_id,
+				'gateway' => $gateway->id(),
+				'amount'  => $amount,
+			)
+		);
 
 		return array(
 			'url'          => (string) $result['url'],
@@ -269,6 +430,14 @@ final class PaymentService {
 
 		if ( $credit_payment && null !== $credit_payment->credit_id ) {
 			return $this->apply_credit_event( $gateway_id, $event, $credit_payment, $key );
+		}
+
+		if ( $credit_payment && ! empty( $credit_payment->quote_id ) ) {
+			return $this->apply_quote_event( $gateway_id, $event, $credit_payment, $key );
+		}
+
+		if ( $credit_payment && 'balance' === (string) ( $credit_payment->payment_kind ?? '' ) ) {
+			return $this->apply_balance_event( $gateway_id, $event, $credit_payment, $key );
 		}
 
 		$booking_id = (int) ( $event['booking_id'] ?? 0 );
@@ -734,5 +903,85 @@ final class PaymentService {
 		}
 
 		return $this->apply_event( 'bkash', $event );
+	}
+
+	/**
+	 * Confirm/fail a quote payment.
+	 *
+	 * @param array{booking_id:int, status:string, reference:string, idempotency_key:string, amount_minor?:int, currency?:string} $event Parsed event.
+	 * @return array{ok?:bool, duplicate?:bool}|WP_Error
+	 */
+	private function apply_quote_event( string $gateway_id, array $event, object $payment, string $key ): array|WP_Error {
+		$status   = (string) $event['status'];
+		$quote_id = (int) $payment->quote_id;
+		$quote    = $this->quotes->find( $quote_id );
+
+		if ( ! $quote ) {
+			return new WP_Error( 'plumberslot_not_found', '', array( 'status' => 404 ) );
+		}
+
+		if ( 'paid' === $status && isset( $event['amount_minor'] ) && (int) $event['amount_minor'] > 0 ) {
+			if ( (int) $event['amount_minor'] < (int) $quote->total_minor ) {
+				return new WP_Error( 'plumberslot_underpay', '', array( 'status' => 409 ) );
+			}
+		}
+
+		if ( ! $this->payments->claim_webhook( $gateway_id, $key, (int) $quote->booking_id, hash( 'sha256', wp_json_encode( $event ) ) ) ) {
+			return array( 'duplicate' => true );
+		}
+
+		$reference = (string) ( $event['reference'] ?? '' );
+
+		if ( 'paid' === $status ) {
+			$this->payments->update_status( (int) $payment->id, 'paid', $reference ? $reference : null );
+			$this->quotes->update_status( $quote_id, 'paid' );
+			AuditLog::record( 'quote.paid', 'quote', $quote_id, array( 'ref' => $reference ) );
+
+			return array( 'ok' => true );
+		}
+
+		$this->payments->update_status( (int) $payment->id, $status, $reference ? $reference : null );
+
+		return array( 'ok' => true );
+	}
+
+	/**
+	 * Confirm/fail a remaining-balance payment.
+	 *
+	 * @param array{booking_id:int, status:string, reference:string, idempotency_key:string, amount_minor?:int, currency?:string} $event Parsed event.
+	 * @return array{ok?:bool, duplicate?:bool}|WP_Error
+	 */
+	private function apply_balance_event( string $gateway_id, array $event, object $payment, string $key ): array|WP_Error {
+		$status     = (string) $event['status'];
+		$booking_id = (int) $payment->booking_id;
+		$booking    = $this->bookings->find( $booking_id );
+
+		if ( ! $booking ) {
+			return new WP_Error( 'plumberslot_not_found', '', array( 'status' => 404 ) );
+		}
+
+		if ( 'paid' === $status && isset( $event['amount_minor'] ) && (int) $event['amount_minor'] > 0 ) {
+			if ( (int) $event['amount_minor'] < (int) $booking->balance_minor ) {
+				return new WP_Error( 'plumberslot_underpay', '', array( 'status' => 409 ) );
+			}
+		}
+
+		if ( ! $this->payments->claim_webhook( $gateway_id, $key, $booking_id, hash( 'sha256', wp_json_encode( $event ) ) ) ) {
+			return array( 'duplicate' => true );
+		}
+
+		$reference = (string) ( $event['reference'] ?? '' );
+
+		if ( 'paid' === $status ) {
+			$this->payments->update_status( (int) $payment->id, 'paid', $reference ? $reference : null );
+			$this->bookings->mark_balance_paid( $booking_id );
+			AuditLog::record( 'booking.balance_paid', 'booking', $booking_id, array( 'ref' => $reference ) );
+
+			return array( 'ok' => true );
+		}
+
+		$this->payments->update_status( (int) $payment->id, $status, $reference ? $reference : null );
+
+		return array( 'ok' => true );
 	}
 }

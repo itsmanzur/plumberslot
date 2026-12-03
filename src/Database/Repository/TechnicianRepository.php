@@ -104,4 +104,8 @@ final class TechnicianRepository extends AbstractRepository implements Technicia
 
 		return $technician ? (int) $technician->id : 0;
 	}
+
+	public function set_ical_token( int $id, string $token ): bool {
+		return $this->update( $id, array( 'ical_token' => $token ) );
+	}
 }

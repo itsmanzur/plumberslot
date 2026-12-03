@@ -28,7 +28,7 @@ final class PaymentRepository extends AbstractRepository {
 	 * out (and stored NULL) by the caller. start() only ever sets booking_id;
 	 * start_credit_purchase() only ever sets credit_id.
 	 *
-	 * @param array{booking_id?:?int, credit_id?:?int, gateway:string, amount_minor:int, currency:string, reference?:?string, status?:string, idempotency?:?string, meta?:?array<string, mixed>} $data Payment fields.
+	 * @param array{booking_id?:?int, credit_id?:?int, quote_id?:?int, payment_kind?:string, gateway:string, amount_minor:int, currency:string, reference?:?string, status?:string, idempotency?:?string, meta?:?array<string, mixed>} $data Payment fields.
 	 */
 	public function create( array $data ): int {
 		$this->db->insert(
@@ -36,6 +36,8 @@ final class PaymentRepository extends AbstractRepository {
 			array(
 				'booking_id'   => ! empty( $data['booking_id'] ) ? (int) $data['booking_id'] : null,
 				'credit_id'    => ! empty( $data['credit_id'] ) ? (int) $data['credit_id'] : null,
+				'quote_id'     => ! empty( $data['quote_id'] ) ? (int) $data['quote_id'] : null,
+				'payment_kind' => (string) ( $data['payment_kind'] ?? 'full' ),
 				'gateway'      => (string) $data['gateway'],
 				'reference'    => $data['reference'] ?? null,
 				'amount_minor' => (int) $data['amount_minor'],
@@ -51,7 +53,7 @@ final class PaymentRepository extends AbstractRepository {
 		return (int) $this->db->insert_id;
 	}
 
-	/** @return object{id:int,gateway:string,status:string,reference:?string,amount_minor:int,credit_id:?int}|null */
+	/** @return object{id:int,gateway:string,status:string,reference:?string,amount_minor:int,credit_id:?int,quote_id:?int,payment_kind:string}|null */
 	public function find_by_reference( string $gateway, string $reference ): ?object {
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery, WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- table from whitelist.
 		$row = $this->db->get_row(

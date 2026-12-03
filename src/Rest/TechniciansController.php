@@ -97,6 +97,30 @@ final class TechniciansController extends AbstractController {
 				'args'                => array( 'id' => array( 'sanitize_callback' => 'absint' ) ),
 			)
 		);
+
+		register_rest_route(
+			self::NAMESPACE,
+			'/technicians/(?P<id>\d+)/ical-token',
+			array(
+				'methods'             => 'POST',
+				'callback'            => array( $this, 'rotate_ical_token' ),
+				'permission_callback' => array( $this, 'can_manage_or_own' ),
+				'args'                => array( 'id' => array( 'sanitize_callback' => 'absint' ) ),
+			)
+		);
+	}
+
+	public function can_manage_or_own( WP_REST_Request $request ): bool|WP_Error {
+		$logged_in = $this->require_login();
+		if ( is_wp_error( $logged_in ) ) {
+			return $logged_in;
+		}
+		$nonce = $this->verify_nonce( $request );
+		if ( is_wp_error( $nonce ) ) {
+			return $nonce;
+		}
+
+		return $this->guard->owns_technician( (int) $request['id'] ) ? true : $this->guard->deny();
 	}
 
 	public function can_manage( WP_REST_Request $request ): bool|WP_Error {
@@ -250,6 +274,14 @@ final class TechniciansController extends AbstractController {
 			$data['currency'] = strtoupper( substr( sanitize_text_field( (string) $body['currency'] ), 0, 3 ) );
 		}
 
+		if ( isset( $body['zip_prefixes'] ) ) {
+			$data['zip_prefixes'] = substr( sanitize_text_field( (string) $body['zip_prefixes'] ), 0, 255 );
+		}
+
+		if ( isset( $body['travel_buffer_min'] ) ) {
+			$data['travel_buffer_min'] = min( 180, absint( $body['travel_buffer_min'] ) );
+		}
+
 		if ( isset( $body['status'] ) ) {
 			$status = sanitize_key( (string) $body['status'] );
 
@@ -285,7 +317,32 @@ final class TechniciansController extends AbstractController {
 		return $this->ok( array( 'resent' => true ) );
 	}
 
+	public function rotate_ical_token( WP_REST_Request $request ): WP_REST_Response|WP_Error {
+		$id         = (int) $request['id'];
+		$technician = $this->technicians->find( $id );
+		if ( ! $technician ) {
+			return $this->guard->deny();
+		}
+
+		$token = bin2hex( random_bytes( 24 ) );
+		$this->technicians->set_ical_token( $id, $token );
+		AuditLog::record( 'technician.ical_rotated', 'technician', $id );
+
+		return $this->ok(
+			array(
+				'ical_url' => add_query_arg(
+					array(
+						'tech'  => $id,
+						'token' => $token,
+					),
+					home_url( '/plumberslot/ical/' )
+				),
+			)
+		);
+	}
+
 	/**
+	 * @param object{id:int,user_id:int,slug:string,display_name:string,timezone:string,hourly_rate_minor:int,currency:string,status:string,zip_prefixes?:?string,travel_buffer_min?:int,ical_token?:?string}|null $technician Technician row.
 	 * @return array<string, mixed>
 	 */
 	private function present( ?object $technician, bool $with_services = false ): array {
@@ -321,6 +378,17 @@ final class TechniciansController extends AbstractController {
 			'timezone'          => (string) $technician->timezone,
 			'hourly_rate_minor' => (int) $technician->hourly_rate_minor,
 			'currency'          => (string) $technician->currency,
+			'zip_prefixes'      => (string) ( $technician->zip_prefixes ?? '' ),
+			'travel_buffer_min' => (int) ( $technician->travel_buffer_min ?? 0 ),
+			'ical_url'          => ! empty( $technician->ical_token )
+				? add_query_arg(
+					array(
+						'tech'  => (int) $technician->id,
+						'token' => (string) $technician->ical_token,
+					),
+					home_url( '/plumberslot/ical/' )
+				)
+				: '',
 			'status'            => (string) $technician->status,
 			'services'          => $services,
 		);

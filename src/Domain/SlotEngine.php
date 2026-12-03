@@ -248,10 +248,11 @@ final class SlotEngine {
 		int $exclude_booking_id = 0
 	): array {
 		$duration = $duration_min * MINUTE_IN_SECONDS;
+		$buffer   = Settings::int( 'buffer_minutes', 10 ) * MINUTE_IN_SECONDS;
 		$bookings = $this->bookings->find_in_range(
 			$technician_id,
-			Time::sql( $from_utc ),
-			Time::sql( $to_utc->modify( '+' . $duration_min . ' minutes' ) )
+			Time::sql( $from_utc->modify( '-' . Settings::int( 'buffer_minutes', 10 ) . ' minutes' ) ),
+			Time::sql( $to_utc->modify( '+' . ( $duration_min + Settings::int( 'buffer_minutes', 10 ) ) . ' minutes' ) )
 		);
 
 		if ( $exclude_booking_id > 0 ) {
@@ -278,10 +279,10 @@ final class SlotEngine {
 			$is_held         = false;
 
 			foreach ( $bookings as $booking ) {
-				$booking_start = strtotime( (string) $booking->start_utc );
-				$booking_end   = strtotime( (string) $booking->end_utc );
+				$booking_start = strtotime( (string) $booking->start_utc . ' UTC' );
+				$booking_end   = strtotime( (string) $booking->end_utc . ' UTC' );
 
-				if ( $booking_start < $candidate_end && $booking_end > $candidate_start ) {
+				if ( $booking_start < ( $candidate_end + $buffer ) && ( $booking_end + $buffer ) > $candidate_start ) {
 					$is_booked = true;
 					break;
 				}

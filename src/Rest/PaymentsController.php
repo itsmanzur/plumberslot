@@ -74,6 +74,36 @@ final class PaymentsController extends AbstractController {
 
 		register_rest_route(
 			self::NAMESPACE,
+			'/payments/balance',
+			array(
+				'methods'             => 'POST',
+				'callback'            => array( $this, 'start_balance' ),
+				'permission_callback' => array( $this, 'can_pay' ),
+				'args'                => array(
+					'booking_id'  => array(
+						'required'          => true,
+						'type'              => 'integer',
+						'sanitize_callback' => 'absint',
+					),
+					'gateway'     => array(
+						'required'          => true,
+						'type'              => 'string',
+						'sanitize_callback' => 'sanitize_key',
+					),
+					'success_url' => array(
+						'type'              => 'string',
+						'sanitize_callback' => 'esc_url_raw',
+					),
+					'cancel_url'  => array(
+						'type'              => 'string',
+						'sanitize_callback' => 'esc_url_raw',
+					),
+				),
+			)
+		);
+
+		register_rest_route(
+			self::NAMESPACE,
 			'/payments/booking/(?P<booking_id>\d+)',
 			array(
 				'methods'             => 'GET',
@@ -236,6 +266,16 @@ final class PaymentsController extends AbstractController {
 
 	public function refund( WP_REST_Request $request ): WP_REST_Response|WP_Error {
 		$result = $this->payments->refund_booking( (int) $request['booking_id'] );
+
+		return is_wp_error( $result ) ? $result : $this->ok( $result );
+	}
+
+	public function start_balance( WP_REST_Request $request ): WP_REST_Response|WP_Error {
+		$booking_id = (int) $request['booking_id'];
+		$success    = $request['success_url'] ? (string) $request['success_url'] : home_url( '/?plumberslot_pay=success' );
+		$cancel     = $request['cancel_url'] ? (string) $request['cancel_url'] : home_url( '/?plumberslot_pay=cancel' );
+
+		$result = $this->payments->start_balance( $booking_id, (string) $request['gateway'], $success, $cancel );
 
 		return is_wp_error( $result ) ? $result : $this->ok( $result );
 	}

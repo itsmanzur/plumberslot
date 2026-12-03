@@ -79,6 +79,28 @@ final class DashboardController extends AbstractController {
 				'permission_callback' => array( $this, 'can_view_snapshot' ),
 			)
 		);
+
+		register_rest_route(
+			self::NAMESPACE,
+			'/analytics',
+			array(
+				'methods'             => 'GET',
+				'callback'            => array( $this, 'analytics' ),
+				'permission_callback' => array( $this, 'can_view' ),
+				'args'                => array(
+					'technician_id' => array(
+						'type'              => 'integer',
+						'sanitize_callback' => 'absint',
+					),
+					'months'        => array(
+						'type'    => 'integer',
+						'default' => 6,
+						'minimum' => 1,
+						'maximum' => 24,
+					),
+				),
+			)
+		);
 	}
 
 	public function can_view( WP_REST_Request $request ): bool|WP_Error {
@@ -444,5 +466,23 @@ final class DashboardController extends AbstractController {
 
 	private function booking_url( object $technician ): string {
 		return BookingPage::url_for_technician( $technician );
+	}
+
+	public function analytics( WP_REST_Request $request ): WP_REST_Response|WP_Error {
+		$requested = (int) $request['technician_id'];
+		$tech_id   = 0;
+
+		if ( ! $this->guard->is_site_manager() ) {
+			$tech_id = $this->technicians->technician_id_for_user( get_current_user_id() );
+			if ( $tech_id <= 0 ) {
+				return $this->guard->deny();
+			}
+		} elseif ( $requested > 0 ) {
+			$tech_id = $requested;
+		}
+
+		$months = max( 1, min( 24, (int) ( $request['months'] ?? 6 ) ) );
+
+		return $this->ok( $this->bookings->analytics_summary( $tech_id, $months ) );
 	}
 }

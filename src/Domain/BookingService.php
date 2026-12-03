@@ -277,7 +277,7 @@ final class BookingService {
 			$this->bookings->release_technician_lock( $technician_id );
 		}
 
-		$this->after_booking_created( $new_id, $args );
+		$this->after_booking_created( $new_id, $args, false );
 		do_action( 'plumberslot_booking_moved', $booking_id, $booking, $new_id );
 		AuditLog::record( 'booking.rescheduled', 'booking', $booking_id, array( 'to' => $new_id ) );
 		$this->notify->booking_rescheduled( $new_id, $booking_id );
@@ -321,9 +321,10 @@ final class BookingService {
 	/**
 	 * Run side effects only after the booking transaction has committed.
 	 *
-	 * @param array<string, mixed> $args Booking arguments.
+	 * @param array<string, mixed> $args           Booking arguments.
+	 * @param bool                 $notify_created Whether to dispatch booking_created notification.
 	 */
-	private function after_booking_created( int $id, array $args ): void {
+	private function after_booking_created( int $id, array $args, bool $notify_created = true ): void {
 		AuditLog::record( 'booking.created', 'booking', $id );
 
 		foreach ( (array) ( $args['photo_ids'] ?? array() ) as $photo_id ) {
@@ -340,7 +341,9 @@ final class BookingService {
 		 */
 		do_action( 'plumberslot_booking_created', $id, $args );
 
-		$this->notify->booking_created( $id );
+		if ( $notify_created ) {
+			$this->notify->booking_created( $id );
+		}
 	}
 
 	public function cancel( int $booking_id, string $reason = '' ): bool|WP_Error {
@@ -540,8 +543,13 @@ final class BookingService {
 	}
 
 	public function confirm_paid( int $booking_id, string $payment_ref ): void {
+		$booking = $this->bookings->find( $booking_id );
 		$this->bookings->set_payment_ref( $booking_id, $payment_ref );
 		$this->bookings->update_status( $booking_id, 'confirmed' );
+
+		if ( $booking ) {
+			Cache::forget_technician( (int) $booking->technician_id );
+		}
 
 		AuditLog::record( 'booking.paid', 'booking', $booking_id, array( 'ref' => $payment_ref ) );
 
@@ -566,13 +574,18 @@ final class BookingService {
 		}
 
 		$this->bookings->update_status( $booking_id, $status );
+		Cache::forget_technician( (int) $booking->technician_id );
 		AuditLog::record( 'booking.payment_' . $status, 'booking', $booking_id );
 	}
 
 	public function mark_refunded( int $booking_id, string $payment_ref = '' ): void {
+		$booking = $this->bookings->find( $booking_id );
 		$this->bookings->update_status( $booking_id, 'refunded' );
 		if ( '' !== $payment_ref ) {
 			$this->bookings->set_payment_ref( $booking_id, $payment_ref );
+		}
+		if ( $booking ) {
+			Cache::forget_technician( (int) $booking->technician_id );
 		}
 		AuditLog::record( 'booking.refunded', 'booking', $booking_id, array( 'ref' => $payment_ref ) );
 		do_action( 'plumberslot_booking_refunded', $booking_id, $payment_ref );

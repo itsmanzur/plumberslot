@@ -25,6 +25,7 @@ use PlumberSlot\Domain\PolicyService;
 use PlumberSlot\Domain\RecurrenceService;
 use PlumberSlot\Domain\SlotEngine;
 use PlumberSlot\Database\Repository\PaymentRepository;
+use PlumberSlot\Database\Repository\QuoteRepository;
 use PlumberSlot\Meetings\ProviderRegistry;
 
 defined( 'ABSPATH' ) || exit;
@@ -128,6 +129,12 @@ final class RestServiceProvider {
 				$this->container->get( ReviewRepository::class ),
 				$this->container->get( BookingRepository::class ),
 				$this->container->get( TechnicianRepository::class )
+			),
+			new QuotesController(
+				$guard,
+				$this->container->get( QuoteRepository::class ),
+				$this->container->get( BookingRepository::class ),
+				$this->container->get( PaymentService::class )
 			),
 		);
 

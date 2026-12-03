@@ -66,6 +66,7 @@ export function DashboardScreen() {
 	const [ error, setError ] = useState( '' );
 	const [ data, setData ] = useState( initialData );
 	const [ snapshot, setSnapshot ] = useState( null );
+	const [ analytics, setAnalytics ] = useState( null );
 	const manageAll = can( 'manageAll' );
 	const [ pendingReviews, setPendingReviews ] = useState( [] );
 	const [ reviewActionId, setReviewActionId ] = useState( 0 );
@@ -118,10 +119,24 @@ export function DashboardScreen() {
 			}
 		} )();
 
+		( async () => {
+			try {
+				const payload = await get( 'analytics', {
+					technician_id: config.technicianId || undefined,
+					months: 6,
+				} );
+				if ( alive ) {
+					setAnalytics( payload );
+				}
+			} catch {
+				// Ignore if analytics is unavailable.
+			}
+		} )();
+
 		return () => {
 			alive = false;
 		};
-	}, [] );
+	}, [ config.technicianId ] );
 
 	// Compact "pending reviews" queue, fetched only for a site manager --
 	// /reviews itself is MANAGE_ALL-gated, so this client-side check just
@@ -727,6 +742,84 @@ export function DashboardScreen() {
 									: null
 							)
 						)
+					)
+				: null,
+			analytics?.summary
+				? h(
+						'section',
+						{
+							class: 'ts-admin-card ts-dashboard__analytics',
+							'aria-label': 'Revenue and Analytics',
+						},
+						h(
+							'div',
+							{ class: 'ts-admin-card__head' },
+							h( 'h2', null, 'Revenue & Analytics (6 months)' )
+						),
+						h(
+							'div',
+							{ class: 'ts-dashboard__stats' },
+							h( StatTile, {
+								label: 'Total Revenue',
+								value: formatMoney(
+									analytics.summary.total_revenue_minor,
+									data?.currency || config.currency || 'USD'
+								),
+								hint: `${ analytics.summary.total_bookings } total bookings`,
+							} ),
+							h( StatTile, {
+								label: 'Collected',
+								value: formatMoney(
+									analytics.summary.collected_minor,
+									data?.currency || config.currency || 'USD'
+								),
+								hint: 'Deposits & paid jobs',
+							} ),
+							h( StatTile, {
+								label: 'Pending Balance',
+								value: formatMoney(
+									analytics.summary.pending_balance_minor,
+									data?.currency || config.currency || 'USD'
+								),
+								hint: 'Due on completion',
+							} ),
+							h( StatTile, {
+								label: 'Completed Jobs',
+								value: String( analytics.summary.completed ),
+								hint: `${ analytics.summary.cancelled } cancelled · ${ analytics.summary.no_show } no-show`,
+							} )
+						),
+						analytics.top_services?.length
+							? h(
+									'div',
+									{
+										class: 'ts-admin-stack',
+										style: { marginTop: '16px' },
+									},
+									h( 'h3', null, 'Top Services' ),
+									h(
+										'ul',
+										{ class: 'ts-admin-list' },
+										analytics.top_services.map( ( svc ) =>
+											h(
+												'li',
+												{
+													key: svc.service_id,
+													class: 'ts-admin-list__row',
+												},
+												h( 'strong', null, svc.name ),
+												h(
+													'span',
+													{
+														class: 'ts-admin__muted',
+													},
+													`${ svc.bookings } bookings · ${ formatMoney( svc.revenue_minor, data?.currency || config.currency || 'USD' ) }`
+												)
+											)
+										)
+									)
+								)
+							: null
 					)
 				: null
 		)

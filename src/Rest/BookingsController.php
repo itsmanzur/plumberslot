@@ -64,7 +64,7 @@ final class BookingsController extends AbstractController {
 					'args'                => array(
 						'scope'         => array(
 							'type'    => 'string',
-							'enum'    => array( 'mine', 'teaching' ),
+							'enum'    => array( 'mine', 'teaching', 'assigned' ),
 							'default' => 'mine',
 						),
 						'from'          => array(
@@ -123,7 +123,7 @@ final class BookingsController extends AbstractController {
 				'args'                => array(
 					'scope' => array(
 						'type'    => 'string',
-						'enum'    => array( 'mine', 'teaching' ),
+						'enum'    => array( 'mine', 'teaching', 'assigned' ),
 						'default' => 'teaching',
 					),
 				),
@@ -162,6 +162,24 @@ final class BookingsController extends AbstractController {
 						'required'          => true,
 						'type'              => 'string',
 						'validate_callback' => array( Validate::class, 'is_iso8601' ),
+					),
+				),
+			)
+		);
+
+		register_rest_route(
+			self::NAMESPACE,
+			'/bookings/(?P<id>\d+)/assign',
+			array(
+				'methods'             => 'POST',
+				'callback'            => array( $this, 'assign' ),
+				'permission_callback' => array( $this, 'can_assign' ),
+				'args'                => array(
+					'id'            => array( 'sanitize_callback' => 'absint' ),
+					'technician_id' => array(
+						'required'          => true,
+						'type'              => 'integer',
+						'sanitize_callback' => 'absint',
 					),
 				),
 			)
@@ -476,8 +494,8 @@ final class BookingsController extends AbstractController {
 		}
 
 		$result = match ( $scope ) {
-			'teaching' => $this->teaching_bookings( $user_id, $filters, (int) ( $request['technician_id'] ?? 0 ) ),
-			default    => $this->repo->find_for_customer( $user_id, $filters ),
+			'teaching', 'assigned' => $this->teaching_bookings( $user_id, $filters, (int) ( $request['technician_id'] ?? 0 ) ),
+			default                => $this->repo->find_for_customer( $user_id, $filters ),
 		};
 
 		$search   = strtolower( trim( (string) ( $request['search'] ?? '' ) ) );
@@ -511,38 +529,62 @@ final class BookingsController extends AbstractController {
 
 	public function export_csv( WP_REST_Request $request ): WP_REST_Response {
 		$request->set_param( 'per_page', 100 );
-		$request->set_param( 'page', 1 );
 		$request->set_param( 'scope', (string) ( $request['scope'] ? $request['scope'] : 'teaching' ) );
 
-		$list  = $this->index( $request );
-		$data  = $list->get_data();
 		$lines = array( 'id,customer,service,start_utc,status,price_minor,currency,series_id,payment_ref,address_line1,address_line2,address_city,address_state,address_zip' );
+		$page  = 1;
 
-		foreach ( (array) ( $data['bookings'] ?? array() ) as $row ) {
-			$lines[] = implode(
-				',',
-				array(
-					(int) $row['id'],
-					$this->csv_escape( (string) $row['customer'] ),
-					$this->csv_escape( (string) $row['service'] ),
-					$this->csv_escape( (string) $row['start_utc'] ),
-					$this->csv_escape( (string) $row['status'] ),
-					(int) $row['price_minor'],
-					$this->csv_escape( (string) $row['currency'] ),
-					(int) ( $row['series_id'] ?? 0 ),
-					$this->csv_escape( (string) ( $row['payment_ref'] ?? '' ) ),
-					$this->csv_escape( (string) ( $row['address_line1'] ?? '' ) ),
-					$this->csv_escape( (string) ( $row['address_line2'] ?? '' ) ),
-					$this->csv_escape( (string) ( $row['address_city'] ?? '' ) ),
-					$this->csv_escape( (string) ( $row['address_state'] ?? '' ) ),
-					$this->csv_escape( (string) ( $row['address_zip'] ?? '' ) ),
-				)
-			);
-		}
+		do {
+			$request->set_param( 'page', $page );
+			$list     = $this->index( $request );
+			$data     = $list->get_data();
+			$bookings = (array) ( $data['bookings'] ?? array() );
 
-		$response = new WP_REST_Response( implode( "\n", $lines ) );
+			foreach ( $bookings as $row ) {
+				$lines[] = implode(
+					',',
+					array(
+						(int) $row['id'],
+						$this->csv_escape( (string) $row['customer'] ),
+						$this->csv_escape( (string) $row['service'] ),
+						$this->csv_escape( (string) $row['start_utc'] ),
+						$this->csv_escape( (string) $row['status'] ),
+						(int) $row['price_minor'],
+						$this->csv_escape( (string) $row['currency'] ),
+						(int) ( $row['series_id'] ?? 0 ),
+						$this->csv_escape( (string) ( $row['payment_ref'] ?? '' ) ),
+						$this->csv_escape( (string) ( $row['address_line1'] ?? '' ) ),
+						$this->csv_escape( (string) ( $row['address_line2'] ?? '' ) ),
+						$this->csv_escape( (string) ( $row['address_city'] ?? '' ) ),
+						$this->csv_escape( (string) ( $row['address_state'] ?? '' ) ),
+						$this->csv_escape( (string) ( $row['address_zip'] ?? '' ) ),
+					)
+				);
+			}
+
+			++$page;
+		} while ( 100 === count( $bookings ) && $page <= 50 );
+
+		$csv      = implode( "\n", $lines );
+		$response = new WP_REST_Response( $csv );
 		$response->header( 'Content-Type', 'text/csv; charset=utf-8' );
 		$response->header( 'Content-Disposition', 'attachment; filename="plumberslot-bookings.csv"' );
+
+		// WP_REST_Server JSON-encodes WP_REST_Response data by default; serve raw CSV text instead.
+		add_filter(
+			'rest_pre_serve_request',
+			static function ( bool $served, \WP_HTTP_Response $result ) use ( $response, $csv ): bool {
+				if ( $result !== $response ) {
+					return $served;
+				}
+				// phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- raw CSV download with text/csv Content-Type.
+				echo $csv;
+				return true;
+			},
+			10,
+			2
+		);
+
 		AuditLog::record(
 			'bookings.exported',
 			'export',
@@ -713,6 +755,9 @@ final class BookingsController extends AbstractController {
 	}
 
 	private function csv_escape( string $value ): string {
+		if ( '' !== $value && in_array( $value[0], array( '=', '+', '-', '@', "\t", "\r" ), true ) ) {
+			$value = "'" . $value;
+		}
 		$value = str_replace( '"', '""', $value );
 
 		return '"' . $value . '"';
@@ -969,5 +1014,62 @@ final class BookingsController extends AbstractController {
 		$result = $this->bookings->cancel( (int) $request['id'] );
 
 		return is_wp_error( $result ) ? $result : $this->ok( array( 'cancelled' => true ) );
+	}
+
+	public function can_assign( WP_REST_Request $request ): bool|WP_Error {
+		$auth = $this->require_login();
+		if ( is_wp_error( $auth ) ) {
+			return $auth;
+		}
+		$nonce = $this->verify_nonce( $request );
+		if ( is_wp_error( $nonce ) ) {
+			return $nonce;
+		}
+
+		return $this->guard->is_site_manager() ? true : $this->guard->deny();
+	}
+
+	public function assign( WP_REST_Request $request ): WP_REST_Response|WP_Error {
+		$booking_id  = (int) $request['id'];
+		$new_tech_id = (int) $request['technician_id'];
+		$booking     = $this->repo->find( $booking_id );
+		$new_tech    = $this->technicians->find( $new_tech_id );
+
+		if ( ! $booking || ! $new_tech || 'active' !== (string) $new_tech->status ) {
+			return $this->guard->deny();
+		}
+
+		$old_tech_id = (int) $booking->technician_id;
+		if ( $old_tech_id === $new_tech_id ) {
+			return $this->ok( array( 'assigned' => true, 'technician_id' => $new_tech_id ) );
+		}
+
+		if ( ! $this->repo->acquire_technician_lock( $new_tech_id ) ) {
+			return new WP_Error( 'plumberslot_slot_taken', __( 'Technician schedule is busy. Try again.', 'plumberslot' ), array( 'status' => 409 ) );
+		}
+
+		try {
+			if ( $this->repo->has_overlap( $new_tech_id, (string) $booking->start_utc, (string) $booking->end_utc, $booking_id ) ) {
+				return new WP_Error( 'plumberslot_slot_taken', __( 'The selected technician already has an overlapping booking at that time.', 'plumberslot' ), array( 'status' => 409 ) );
+			}
+
+			$this->repo->reassign_technician( $booking_id, $new_tech_id );
+			\PlumberSlot\Support\Cache::forget_technician( $old_tech_id );
+			\PlumberSlot\Support\Cache::forget_technician( $new_tech_id );
+		} finally {
+			$this->repo->release_technician_lock( $new_tech_id );
+		}
+
+		AuditLog::record(
+			'booking.reassigned',
+			'booking',
+			$booking_id,
+			array(
+				'from_technician' => $old_tech_id,
+				'to_technician'   => $new_tech_id,
+			)
+		);
+
+		return $this->ok( array( 'assigned' => true, 'technician_id' => $new_tech_id ) );
 	}
 }

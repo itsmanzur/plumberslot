@@ -30,6 +30,7 @@ final class Schema {
 	public const AUDIT        = 'plumberslot_audit_log';
 	public const PAYMENTS     = 'plumberslot_payments';
 	public const WEBHOOKS     = 'plumberslot_webhook_events';
+	public const QUOTES       = 'plumberslot_quotes';
 
 	/**
 	 * Fully qualified table name.
@@ -62,6 +63,7 @@ final class Schema {
 			self::AUDIT,
 			self::PAYMENTS,
 			self::WEBHOOKS,
+			self::QUOTES,
 		);
 	}
 
@@ -106,6 +108,9 @@ final class Schema {
 				bio              TEXT            NULL,
 				hourly_rate_minor INT UNSIGNED   NOT NULL DEFAULT 0,
 				currency         CHAR(3)         NOT NULL DEFAULT 'USD',
+				zip_prefixes     VARCHAR(255)    NULL,
+				travel_buffer_min SMALLINT UNSIGNED NOT NULL DEFAULT 0,
+				ical_token       CHAR(64)        NULL,
 				status           VARCHAR(20)     NOT NULL DEFAULT 'active',
 				created_at       DATETIME        NOT NULL,
 				updated_at       DATETIME        NOT NULL,
@@ -293,6 +298,8 @@ final class Schema {
 				id            BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
 				booking_id    BIGINT UNSIGNED NULL,
 				credit_id     BIGINT UNSIGNED NULL,
+				quote_id      BIGINT UNSIGNED NULL,
+				payment_kind  VARCHAR(20)     NOT NULL DEFAULT 'full',
 				gateway       VARCHAR(32)     NOT NULL,
 				reference     VARCHAR(191)    NULL,
 				amount_minor  INT UNSIGNED    NOT NULL,
@@ -319,6 +326,27 @@ final class Schema {
 				created_at    DATETIME        NOT NULL,
 				PRIMARY KEY (id),
 				UNIQUE KEY uq_event (gateway, event_key)
+			) {$charset};",
+
+			// On-site digital quotes (estimate-to-job line items + approval).
+			"CREATE TABLE {$p( self::QUOTES )} (
+				id            BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+				booking_id    BIGINT UNSIGNED NOT NULL,
+				technician_id BIGINT UNSIGNED NOT NULL,
+				customer_id   BIGINT UNSIGNED NOT NULL,
+				title         VARCHAR(191)    NOT NULL DEFAULT '',
+				items         LONGTEXT        NOT NULL,
+				total_minor   INT UNSIGNED    NOT NULL DEFAULT 0,
+				currency      CHAR(3)         NOT NULL DEFAULT 'USD',
+				status        VARCHAR(20)     NOT NULL DEFAULT 'sent',
+				token         CHAR(64)        NOT NULL,
+				notes         TEXT            NULL,
+				approved_at   DATETIME        NULL,
+				created_at    DATETIME        NOT NULL,
+				updated_at    DATETIME        NOT NULL,
+				PRIMARY KEY (id),
+				KEY idx_booking (booking_id),
+				KEY idx_customer (customer_id, status)
 			) {$charset};",
 		);
 	}

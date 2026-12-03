@@ -7,6 +7,7 @@ import {
 	PersonCell,
 	StatusChip,
 	announce,
+	copyText,
 } from '../../shared';
 import { can } from '../api/config';
 import { get, patch, post } from '../api/client';
@@ -73,6 +74,8 @@ export function TechniciansScreen() {
 		await patch( `technicians/${ edit.id }`, {
 			display_name: edit.display_name,
 			hourly_rate_minor: majorToMinor( edit.rate_major ),
+			zip_prefixes: edit.zip_prefixes || '',
+			travel_buffer_min: Number( edit.travel_buffer_min ) || 0,
 			status: edit.status,
 		} );
 		announce( 'Technician updated.' );
@@ -318,6 +321,65 @@ export function TechniciansScreen() {
 									( s ) =>
 										h( 'option', { key: s, value: s }, s )
 								)
+							)
+						),
+						field(
+							'Service ZIP prefixes (comma-separated)',
+							edit.zip_prefixes || '',
+							( v ) => setEdit( { ...edit, zip_prefixes: v } )
+						),
+						field(
+							'Travel buffer (minutes)',
+							String( edit.travel_buffer_min || 0 ),
+							( v ) =>
+								setEdit( { ...edit, travel_buffer_min: v } ),
+							'number'
+						),
+						h(
+							'div',
+							{ class: 'ts-admin-field' },
+							h( 'span', null, 'Calendar iCal Feed' ),
+							h(
+								'div',
+								{ class: 'ts-admin__actions' },
+								h(
+									Button,
+									{
+										variant: 'secondary',
+										size: 'sm',
+										onClick: async () => {
+											const res = await post(
+												`technicians/${ edit.id }/ical-token`
+											);
+											setEdit( {
+												...edit,
+												ical_url: res.ical_url,
+											} );
+											announce(
+												'iCal feed URL generated.'
+											);
+										},
+									},
+									edit.ical_url
+										? 'Rotate iCal URL'
+										: 'Generate iCal URL'
+								),
+								edit.ical_url
+									? h(
+											Button,
+											{
+												variant: 'ghost',
+												size: 'sm',
+												onClick: () => {
+													copyText( edit.ical_url );
+													announce(
+														'iCal URL copied.'
+													);
+												},
+											},
+											'Copy iCal URL'
+										)
+									: null
 							)
 						)
 					)

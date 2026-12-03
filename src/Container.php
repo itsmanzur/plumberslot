@@ -69,6 +69,7 @@ final class Container {
 		$this->set( Database\Repository\ServiceRepository::class, static fn () => new Database\Repository\ServiceRepository() );
 		$this->set( Database\Repository\ReviewRepository::class, static fn () => new Database\Repository\ReviewRepository() );
 		$this->set( Database\Repository\PaymentRepository::class, static fn () => new Database\Repository\PaymentRepository() );
+		$this->set( Database\Repository\QuoteRepository::class, static fn () => new Database\Repository\QuoteRepository() );
 		$this->set( Database\TransactionManager::class, static fn () => new Database\TransactionManager() );
 
 		// Domain services.
@@ -109,7 +110,8 @@ final class Container {
 				$c->get( Domain\BookingService::class ),
 				$c->get( Domain\CreditService::class ),
 				$c->get( Database\Repository\CreditRepository::class ),
-				$c->get( Database\TransactionManager::class )
+				$c->get( Database\TransactionManager::class ),
+				$c->get( Database\Repository\QuoteRepository::class )
 			)
 		);
 
@@ -204,6 +206,14 @@ final class Container {
 			static fn ( Container $c ) => new Frontend\ReceiptRoute(
 				$c->get( Database\Repository\BookingRepository::class ),
 				$c->get( Database\Repository\TechnicianRepository::class ),
+				$c->get( Database\Repository\ServiceRepository::class )
+			)
+		);
+		$this->set(
+			Frontend\IcalRoute::class,
+			static fn ( Container $c ) => new Frontend\IcalRoute(
+				$c->get( Database\Repository\TechnicianRepository::class ),
+				$c->get( Database\Repository\BookingRepository::class ),
 				$c->get( Database\Repository\ServiceRepository::class )
 			)
 		);

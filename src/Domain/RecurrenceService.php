@@ -16,9 +16,11 @@ declare( strict_types = 1 );
 
 namespace PlumberSlot\Domain;
 
+use DateTimeZone;
 use PlumberSlot\Database\Repository\BookingRepository;
 use PlumberSlot\Database\Repository\SeriesRepository;
 use PlumberSlot\Support\AuditLog;
+use PlumberSlot\Support\Time;
 use WP_Error;
 
 defined( 'ABSPATH' ) || exit;
@@ -71,29 +73,37 @@ final class RecurrenceService {
 
 		$booked       = array();
 		$skipped      = array();
-		$series_start = $args['start_utc'];
-		$cursor       = $series_start;
-		$index        = 0;
-		$processed    = 0;
+		$tech_tz_name = ! empty( $args['technician_tz'] ) ? (string) $args['technician_tz'] : 'UTC';
+		try {
+			$tech_tz = new DateTimeZone( $tech_tz_name );
+		} catch ( \Exception ) {
+			$tech_tz = Time::utc();
+		}
+		$series_start       = $args['start_utc']->setTimezone( $tech_tz );
+		$series_start_day   = $series_start->setTime( 0, 0 );
+		$cursor             = $series_start;
+		$index              = 0;
+		$processed          = 0;
 
 		while ( $processed < $count ) {
-			// Whole weeks between the series' own start date and this cursor
-			// date, not a running day-count -- so the answer is correct no
-			// matter which weekdays are selected. Week 0 (the start week)
-			// always qualifies; interval_weeks = 1 makes every week qualify,
-			// reproducing the original always-weekly loop exactly.
-			$weeks_since_start = (int) floor( ( $cursor->getTimestamp() - $series_start->getTimestamp() ) / WEEK_IN_SECONDS );
+			// Whole weeks between the series' own local start date and this
+			// cursor's local date, so DST 23h/25h days never shift the week
+			// index or wall-clock appointment time.
+			$cursor_day        = $cursor->setTime( 0, 0 );
+			$days_since_start  = (int) $series_start_day->diff( $cursor_day )->days;
+			$weeks_since_start = intdiv( $days_since_start, 7 );
 
 			if ( in_array( (int) $cursor->format( 'w' ), $days, true )
 				&& 0 === $weeks_since_start % $interval_weeks ) {
 				++$index;
 				++$processed;
 
-				$result = $this->bookings->create(
+				$cursor_utc = $cursor->setTimezone( Time::utc() );
+				$result     = $this->bookings->create(
 					array_merge(
 						$args,
 						array(
-							'start_utc'    => $cursor,
+							'start_utc'    => $cursor_utc,
 							'series_id'    => $series_id,
 							'series_index' => $index,
 							'lock_token'   => null,
@@ -102,7 +112,7 @@ final class RecurrenceService {
 				);
 
 				if ( is_wp_error( $result ) ) {
-					$skipped[] = $cursor->format( DATE_ATOM );
+					$skipped[] = $cursor_utc->format( DATE_ATOM );
 				} else {
 					$booked[] = $result;
 				}
@@ -139,12 +149,13 @@ final class RecurrenceService {
 		$count = 0;
 
 		foreach ( $repo->find_for_series( $series_id ) as $booking ) {
-			if ( $future_only && strtotime( $booking->start_utc ) < time() ) {
+			if ( $future_only && strtotime( (string) $booking->start_utc . ' UTC' ) < time() ) {
 				continue;
 			}
 
-			$this->bookings->cancel( (int) $booking->id, 'series_cancelled' );
-			++$count;
+			if ( true === $this->bookings->cancel( (int) $booking->id, 'series_cancelled' ) ) {
+				++$count;
+			}
 		}
 
 		AuditLog::record(
